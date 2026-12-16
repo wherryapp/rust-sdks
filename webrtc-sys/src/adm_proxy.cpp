@@ -30,6 +30,22 @@
 
 namespace livekit_ffi {
 
+#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+// macOS: libwebrtc's AudioDeviceMac reports stereo as available only for a
+// device with exactly two channels (AudioMixerManagerMac's
+// `_noOutputChannels == 2`), so adm_helpers::Init turns stereo off for an
+// audio interface or HDMI monitor with more. Playout then converts mono to
+// the device's N channels with no channel map, and CoreAudio's AudioConverter
+// puts a mono source in channel 1 alone: the call is heard in the left
+// speaker only. Capture the same way takes input 1 alone from an interface
+// with more than two inputs. Stereo is always safe to ask for here:
+// InitPlayout and InitRecording fall back to mono for a one-channel device,
+// and a stereo capture is mixed to the mono send by AudioTransportImpl, as it
+// already is for every two-input device. The fallback sticks in
+// `_playChannels`/`_recChannels`, so it is asked for again before each init.
+constexpr bool kMacAlwaysStereo = true;
+#endif
+
 AdmProxy::AdmProxy(const webrtc::Environment& env, webrtc::Thread* worker_thread)
     : env_(env),
       worker_thread_(worker_thread) {
@@ -515,6 +531,11 @@ int32_t AdmProxy::InitPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     if (IsPlatformPlayoutActive()) {
+#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+      if (!platform_adm_->PlayoutIsInitialized()) {
+        platform_adm_->SetStereoPlayout(kMacAlwaysStereo);
+      }
+#endif
       return platform_adm_->InitPlayout();
     }
     // Synthetic mode
@@ -556,6 +577,11 @@ int32_t AdmProxy::InitRecording() {
       // Return success to avoid breaking WebRTC's initialization flow
       return 0;
     }
+#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+    if (adm == platform_adm_.get() && !platform_adm_->RecordingIsInitialized()) {
+      platform_adm_->SetStereoRecording(kMacAlwaysStereo);
+    }
+#endif
     return adm->InitRecording();
   });
 }
@@ -793,11 +819,16 @@ int32_t AdmProxy::MicrophoneMute(bool* enabled) const {
 int32_t AdmProxy::StereoPlayoutIsAvailable(bool* available) const {
   return RunOnWorker([this, available] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+    *available = kMacAlwaysStereo;
+    return 0;
+#else
     if (platform_adm_) {
       return platform_adm_->StereoPlayoutIsAvailable(available);
     }
     *available = true;
     return 0;
+#endif
   });
 }
 
@@ -829,11 +860,16 @@ int32_t AdmProxy::StereoPlayout(bool* enabled) const {
 int32_t AdmProxy::StereoRecordingIsAvailable(bool* available) const {
   return RunOnWorker([this, available] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+    *available = kMacAlwaysStereo;
+    return 0;
+#else
     if (platform_adm_) {
       return platform_adm_->StereoRecordingIsAvailable(available);
     }
     *available = false;
     return 0;
+#endif
   });
 }
 
